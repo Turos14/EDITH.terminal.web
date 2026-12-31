@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Console ANSI</title>
+<meta name="claude:search" content="Terminal texte ANSI pour jouer à des jeux vidéo écrits en JavaScript, façon Arduino avec init() et loop(). On choisit un jeu dans un menu en mode texte, ou on charge son propre fichier .js. Clavier, souris, trackpad, doigts et stylet. Écran noir à caractères, 80 colonnes par 24 lignes par défaut. Contient un démineur, un jeu de course façon dinosaure et un atelier de dessin. Genre fantasy console, terminal, roguelike.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&family=Press+Start+2P&family=VT323&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#000;--fg:#c8c8c8;--hi:#ffe066;--dim:#8d8d8d;--bad:#ff6b5e}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.5 Menlo,ui-monospace,"SF Mono",Consolas,monospace;display:flex;flex-direction:column;overflow:hidden;overscroll-behavior:none;-webkit-text-size-adjust:100%}
+button,.file{font:inherit;color:inherit;background:none;border:0;border-radius:0;margin:0;padding:0 1ch;min-height:44px;text-align:left;cursor:pointer;touch-action:manipulation}
+:focus-visible,.row button:focus,.file:focus-within{outline:0;background:var(--hi);color:#000}
+#shell{flex:1;overflow:auto;padding:24px max(16px,3vw)}
+#shell>*{max-width:92ch;margin-inline:auto}
+h1,h2,h3{font:inherit;font-weight:700;margin-block:0;color:#fff}
+p{margin-block:0 1.5em}
+.row{display:flex}
+.row>:first-child{flex:1;display:flex;align-items:center;gap:2ch}
+.row small{font:inherit;color:var(--dim);margin-left:auto}
+.row :focus small{color:#000}
+.file{position:relative;overflow:hidden}
+.file input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px}
+#acts{border-top:1px solid #555;margin-top:1em;padding-top:1em}
+@media(hover:hover){button:hover,.file:hover{background:#333;color:#fff}.row button:focus{background:var(--hi);color:#000}}
+#say{min-height:1.5em;color:var(--hi);margin-top:1em}
+#man h3{color:var(--hi);margin-top:1.5em}
+#man dl{margin:0}#man dt{color:#fff;margin-top:.5em;overflow-wrap:anywhere}#man dd{margin:0 0 0 4ch;color:var(--fg)}
+#man pre{overflow-x:auto;margin:1em 0;color:#79e8f2}
+#term{flex:1;min-height:0;display:flex;flex-direction:column}
+#stage{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#screen{display:block;outline:0;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;cursor:crosshair}
+#err,#log{position:absolute;inset:auto 0 0;margin:0;max-height:60%;overflow:auto;padding:12px 16px;background:#000;border-top:1px solid var(--bad);font:inherit;font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
+#err b{color:var(--bad)}#log{border-color:var(--dim)}
+#bar{flex:none;display:flex;align-items:center;background:var(--fg);color:#000;font-size:15px;overflow-x:auto;white-space:nowrap}
+#bar button{min-height:40px;flex:none}#bar b{padding:0 1ch;flex:none}#bar span{margin-left:auto;padding:0 1ch}
+@media(hover:hover){#bar button:hover{background:#000;color:var(--fg)}}
+#bar button:focus-visible{background:#000;color:var(--hi)}
+</style>
+</head>
+<body>
+<main id="shell">
+  <section id="menu">
+    <h1>Console ANSI</h1>
+    <p>Choisis un jeu : flèches puis Entrée, ou touche la ligne.</p>
+    <div id="list"></div>
+    <div id="acts">
+      <div class="row"><label class="file"><span>+ Charger un jeu (.js)</span><input type="file" id="imp" multiple accept=".js,.mjs,.txt,text/javascript,application/javascript,text/plain" aria-label="Charger un jeu, fichier JavaScript"></label></div>
+      <div class="row"><button id="tplsave">↓ Télécharger le modèle de jeu</button></div>
+      <div class="row"><button id="tplcopy">= Copier le modèle de jeu</button></div>
+      <div class="row"><button id="help">? Aide : écrire un jeu</button></div>
+    </div>
+    <p id="say" role="status"></p>
+  </section>
+  <section id="man" hidden><button id="back">&lt; Retour au menu</button><h2>Écrire un jeu</h2><div id="docb"></div></section>
+</main>
+<main id="term" hidden>
+  <div id="stage">
+    <canvas id="screen" tabindex="0" aria-label="Écran du jeu"></canvas>
+    <pre id="log" hidden></pre>
+    <pre id="err" role="alert" hidden></pre>
+  </div>
+  <div id="bar"><button id="quit">Menu</button><button id="run">Relancer</button><button id="pause">Pause</button><button id="full">Plein écran</button><button id="logb" hidden>Journal</button><b id="name"></b><span id="fps" aria-hidden="true"></span></div>
+</main>
+
+<!-- ===== MOTEUR : tourne dans un Web Worker, avec le code du jeu ===== -->
+<script type="text/plain" id="engine">
+(() => {
+let W = 80, H = 24, N = W * H;
+const post = self.postMessage.bind(self);
+const PAL = [0x000000,0xc4342d,0x3fa34d,0xc98a1b,0x2f62c9,0xa347ba,0x2b9fae,0xc8c8c8,0x6b6b6b,0xff6b5e,0x7be07f,0xffe066,0x6fa8ff,0xf08bff,0x79e8f2,0xffffff];
+for (let i = 0; i < 216; i++) { const f = v => v ? 55 + v * 40 : 0; PAL.push(f(i / 36 | 0) << 16 | f((i / 6 | 0) % 6) << 8 | f(i % 6)); }
+for (let i = 0; i < 24; i++) PAL.push((8 + i * 10) * 0x010101);
+
+// --- Mémoire écran
+const mk = () => ({ ch: Array(N).fill(' '), fg: new Uint32Array(N), bg: new Uint32Array(N), at: new Uint8Array(N) });
+let S = mk(), P = mk(); P.ch.fill(null);
+let defFg = PAL[7], defBg = PAL[0], fg = defFg, bg = defBg, at = 0, cx = 0, cy = 0, curOn = false, saved = [0, 0];
+let conf = {}, snd = [], logs = [], sets = [];
+
+function col(c, d) {
+  if (c === undefined || c === null) return d;
+  if (typeof c === 'number') return c >= 0x1000000 ? c & 0xffffff : PAL[c & 255];
+  let m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c);
+  if (!m) throw new Error('Couleur inconnue : ' + c);
+  m = m[1]; if (m.length === 3) m = m.replace(/./g, '$&$&');
+  return parseInt(m, 16);
+}
+// --- Découpage en caractères affichés : lettre, symbole ou emoji, chacun occupe une seule case
+const seg = self.Intl && Intl.Segmenter ? new Intl.Segmenter('fr', { granularity: 'grapheme' }) : null;
+const chars = s => /^[\x20-\x7e\n\r\t\x1b]*$/.test(s) || !seg ? Array.from(s) : Array.from(seg.segment(s), g => g.segment);
+function cell(x, y, g, f, b, a) {
+  if (x < 0 || y < 0 || x >= W || y >= H) return;
+  const i = y * W + x; S.ch[i] = g; S.fg[i] = f; S.at[i] = a; if (b >= 0) S.bg[i] = b;
+}
+function wipe(a, b) { for (let i = a; i < b; i++) { S.ch[i] = ' '; S.fg[i] = fg; S.bg[i] = bg; S.at[i] = 0; } }
+function setScreen(c = 80, r = 24, ratio = 2) { // taille du terminal ; ratio = hauteur / largeur d'une case
+  W = self.WIDTH = Math.max(1, Math.min(400, Math.floor(c) || 80)); H = self.HEIGHT = Math.max(1, Math.min(200, Math.floor(r) || 24)); N = W * H;
+  S = mk(); P = mk(); P.ch.fill(null); cx = cy = 0; saved = [0, 0]; wipe(0, N);
+  conf.size = [W, H, Math.max(.5, Math.min(3, +ratio || 2))];
+}
+const KEEP = -1, colBg = (c, d) => c === KEEP ? -1 : col(c, d);
+function scroll(n = 1) {
+  n = Math.min(H, Math.max(0, n | 0)); const k = n * W; if (!k) return;
+  S.ch = S.ch.slice(k).concat(Array(k).fill(' '));
+  for (const p of ['fg', 'bg', 'at']) S[p].copyWithin(0, k);
+  S.fg.fill(fg, N - k); S.bg.fill(bg, N - k); S.at.fill(0, N - k);
+}
+// --- Séquences ANSI  ESC[...m  H  J  K  A B C D  s u  ?25h/l
+function sgr(p) {
+  for (let i = 0; i < p.length; i++) {
+    const n = p[i];
+    if (n === 0) { fg = defFg; bg = defBg; at = 0; }
+    else if (n === 1) at |= 1; else if (n === 4) at |= 2; else if (n === 7) at |= 4; else if (n === 5) at |= 8;
+    else if (n === 22) at &= ~1; else if (n === 24) at &= ~2; else if (n === 27) at &= ~4; else if (n === 25) at &= ~8;
+    else if (n >= 30 && n <= 37) fg = PAL[n - 30]; else if (n >= 90 && n <= 97) fg = PAL[n - 82]; else if (n === 39) fg = defFg;
+    else if (n >= 40 && n <= 47) bg = PAL[n - 40]; else if (n >= 100 && n <= 107) bg = PAL[n - 92]; else if (n === 49) bg = defBg;
+    else if (n === 38 || n === 48) {
+      let c = 0;
+      if (p[i + 1] === 5) { c = PAL[p[i + 2] & 255]; i += 2; } else if (p[i + 1] === 2) { c = (p[i + 2] & 255) << 16 | (p[i + 3] & 255) << 8 | p[i + 4] & 255; i += 4; }
+      if (n === 38) fg = c; else bg = c;
+    }
+  }
+}
+function csi(par, op) {
+  if (par[0] === '?') { if (par === '?25') curOn = op === 'h'; return; }
+  const p = par.split(';').map(v => +v || 0), n = Math.max(1, p[0]);
+  if (op === 'm') sgr(p);
+  else if (op === 'H' || op === 'f') setCursor((p[1] || 1) - 1, n - 1);
+  else if (op === 'A') setCursor(cx, cy - n); else if (op === 'B') setCursor(cx, cy + n);
+  else if (op === 'C') setCursor(cx + n, cy); else if (op === 'D') setCursor(cx - n, cy);
+  else if (op === 'J') { const i = cy * W + Math.min(cx, W - 1); p[0] === 2 ? wipe(0, N) : p[0] === 1 ? wipe(0, i + 1) : wipe(i, N); }
+  else if (op === 'K') { const a = cy * W, i = a + Math.min(cx, W - 1); p[0] === 2 ? wipe(a, a + W) : p[0] === 1 ? wipe(a, i + 1) : wipe(i, a + W); }
+  else if (op === 's') saved = [cx, cy]; else if (op === 'u') setCursor(...saved);
+}
+const ESC = /\x1b\[([?\d;]*)([A-Za-z])/;
+function split(s, text) { // alterne texte / séquences ESC
+  let m;
+  while ((m = ESC.exec(s))) { text(s.slice(0, m.index)); csi(m[1], m[2]); s = s.slice(m.index + m[0].length); }
+  text(s);
+}
+function setCursor(x, y) { cx = Math.max(0, Math.min(W - 1, x | 0)); cy = Math.max(0, Math.min(H - 1, y | 0)); }
+function nl() { cx = 0; if (++cy >= H) { scroll(1); cy = H - 1; } }
+function print(...a) {
+  split(a.join(' '), t => { for (const g of chars(t)) {
+    if (g === '\n' || g === '\r\n') nl(); else if (g === '\r') cx = 0; else if (g === '\t') cx = Math.min(W - 1, (cx >> 3) + 1 << 3);
+    else { if (cx >= W) nl(); cell(cx++, cy, g, fg, bg, at); }
+  } });
+}
+function printAt(x, y, s, f, b) {
+  const o = [fg, bg, at]; x = Math.floor(x); y = Math.floor(y);
+  fg = col(f, fg); const keep = b === KEEP; if (!keep) bg = col(b, bg);
+  let px = x;
+  split(String(s), t => { for (const g of chars(t)) { if (g === '\n') { y++; px = x; continue; } cell(px, y, g, fg, keep ? -1 : bg, at); px++; } });
+  [fg, bg, at] = o;
+}
+const textWidth = s => chars(String(s).replace(new RegExp(ESC, 'g'), '')).length;
+function put(x, y, g, f, b) { cell(Math.floor(x), Math.floor(y), String(g), col(f, fg), colBg(b, bg), at); }
+function get(x, y) { const i = (y | 0) * W + (x | 0); return x < 0 || y < 0 || x >= W || y >= H ? '' : S.ch[i]; }
+function fill(x, y, w, h, g = ' ', f, b) {
+  const F = col(f, fg), B = colBg(b, bg); x = Math.floor(x); y = Math.floor(y);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) cell(x + i, y + j, g, F, B, at);
+}
+const BOX = { single: '┌┐└┘─│', double: '╔╗╚╝═║', round: '╭╮╰╯─│', heavy: '┏┓┗┛━┃', ascii: '++++-|' };
+function box(x, y, w, h, style = 'single', f, b) {
+  const s = BOX[style] || BOX.single, F = col(f, fg), B = colBg(b, bg), p = (i, j, c) => cell(Math.floor(x) + i, Math.floor(y) + j, c, F, B, at);
+  for (let i = 1; i < w - 1; i++) { p(i, 0, s[4]); p(i, h - 1, s[4]); }
+  for (let j = 1; j < h - 1; j++) { p(0, j, s[5]); p(w - 1, j, s[5]); }
+  p(0, 0, s[0]); p(w - 1, 0, s[1]); p(0, h - 1, s[2]); p(w - 1, h - 1, s[3]);
+}
+function line(x0, y0, x1, y1, g = '█', f, b) {
+  [x0, y0, x1, y1] = [x0, y0, x1, y1].map(Math.floor);
+  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) || 1;
+  for (let i = 0; i <= n; i++) put(Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), g, f, b);
+}
+
+// --- Entrées
+const down = new Map(); let hit = new Set(), rep = new Set();
+const nk = k => k === ' ' ? 'space' : String(k).toLowerCase();
+const pointer = { x: 0, y: 0, fx: 0, fy: 0, inside: false, down: false, pressed: false, released: false, button: 0, buttons: 0, type: 'mouse', pressure: 0, tiltX: 0, tiltY: 0, twist: 0, wheelX: 0, wheelY: 0, id: 0 };
+const touches = [], held = k => { k = nk(k); for (const [c, v] of down) if (c === k || v === k) return true; return false; };
+
+// --- Temps, hasard, sauvegarde, son
+let now = 0, waits = [], store = {}, ev = new Map(), G = null, busy = false, dead = false;
+function random(a = 1, b) { if (b === undefined) { b = a; a = 0; } return a + Math.floor(Math.random() * (b - a)); }
+const api = {
+  WIDTH: W, HEIGHT: H, KEEP,
+  BLACK: 0, RED: 1, GREEN: 2, BROWN: 3, BLUE: 4, MAGENTA: 5, CYAN: 6, LIGHTGRAY: 7, GRAY: 8, LIGHTRED: 9, LIGHTGREEN: 10, YELLOW: 11, LIGHTBLUE: 12, PINK: 13, LIGHTCYAN: 14, WHITE: 15,
+  rgb: (r, g, b) => 0x1000000 | (r & 255) << 16 | (g & 255) << 8 | b & 255,
+  setScreen,
+  cls() { at = 0; wipe(0, N); cx = cy = 0; },
+  setBackground(c) { bg = defBg = col(c, defBg); conf.bg = defBg; wipe(0, N); },
+  setColor(f, b) { fg = col(f, fg); bg = col(b, bg); },
+  setStyle(o = {}) { at = (o.bold ? 1 : 0) | (o.underline ? 2 : 0) | (o.inverse ? 4 : 0) | (o.blink ? 8 : 0); },
+  resetStyle() { fg = defFg; bg = defBg; at = 0; },
+  setFont(f) { conf.font = String(f); },
+  setCursor, showCursor(v = true) { curOn = !!v; }, getCursor: () => ({ x: cx, y: cy }),
+  print, println(...a) { print(...a); nl(); }, printAt, textWidth,
+  center(y, s, f, b) { printAt((W - textWidth(s)) >> 1, y, s, f, b); },
+  put, get, fill, box, line, scroll,
+  pointer, touches,
+  keyDown: held, keyPressed: k => hit.has(nk(k)), keyRepeat: k => rep.has(nk(k)),
+  frameRate(n) { conf.fps = Math.max(1, Math.min(60, +n || 60)); },
+  millis: () => Math.floor(now), frameCount: 0, deltaTime: 0,
+  delay: ms => new Promise(r => waits.push([now + ms, r])),
+  every(ms, id = ms) { const l = ev.get(id); if (l === undefined) { ev.set(id, now); return false; } if (now - l < ms) return false; ev.set(id, now - l > 2 * ms ? now : l + ms); return true; },
+  random, constrain: (v, a, b) => Math.max(a, Math.min(b, v)), map: (v, a, b, c, d) => c + (v - a) * (d - c) / (b - a),
+  save(k, v) { store[k] = v; sets.push([k, JSON.stringify(v)]); }, load: (k, d) => k in store ? store[k] : d,
+  tone(f, ms = 100, o = {}) { snd.push([f, ms, o.type || 'square', o.volume === undefined ? .15 : o.volume, o.delay || 0]); }, noTone() { snd.push(0); },
+  log(...a) { if (logs.length < 100) logs.push(a.map(v => typeof v === 'object' ? JSON.stringify(v) : String(v)).join(' ')); }
+};
+Object.assign(self, api); console.log = api.log;
+fg = defFg; wipe(0, N);
+
+function fail(e) {
+  if (dead) return; dead = true; flush();
+  post({ t: 'err', msg: e && e.message || String(e), stack: e && e.stack || '' });
+}
+function flush() {
+  const d = [];
+  for (let i = 0; i < N; i++) if (S.ch[i] !== P.ch[i] || S.fg[i] !== P.fg[i] || S.bg[i] !== P.bg[i] || S.at[i] !== P.at[i]) {
+    d.push(i, P.ch[i] = S.ch[i], P.fg[i] = S.fg[i], P.bg[i] = S.bg[i], P.at[i] = S.at[i]);
+  }
+  post({ t: 'frame', d, cur: curOn ? cy * W + cx : -1, conf, snd, logs, sets });
+  conf = {}; snd = []; logs = []; sets = [];
+}
+function call(f, ...a) { if (f) { const r = f(...a); if (r && r.then) r.then(null, fail); } }
+function run(f) { // init et loop peuvent être async : on attend la fin avant de rappeler loop
+  if (!f) return; const r = f();
+  if (r && r.then) { busy = true; r.then(() => { busy = false; }, fail); }
+}
+function input(e) {
+  const k = e.k;
+  if (k === 'kd') {
+    const a = nk(e.key), c = nk(e.code || e.key); down.set(c, a); rep.add(a).add(c); if (!e.repeat) hit.add(a).add(c);
+    call(G.onKey, e.key === ' ' ? 'Space' : e.key, e);
+  } else if (k === 'ku') { const c = nk(e.code || e.key); down.delete(c); call(G.onKeyUp, e.key === ' ' ? 'Space' : e.key, e); }
+  else if (k === 'clear') { down.clear(); touches.length = 0; pointer.down = false; pointer.buttons = 0; }
+  else {
+    const p = e.p;
+    if (p) {
+      Object.assign(pointer, p);
+      if (p.type === 'touch') {
+        const i = touches.findIndex(t => t.id === p.id);
+        if (k === 'pu') { if (i >= 0) touches.splice(i, 1); } else if (i >= 0) Object.assign(touches[i], p); else if (k === 'pd') touches.push({ ...p });
+      }
+    }
+    if (k === 'pd') { pointer.down = pointer.pressed = true; call(G.onPointerDown, pointer); }
+    else if (k === 'pu') { pointer.down = touches.length > 0; pointer.released = true; call(G.onPointerUp, pointer); }
+    else if (k === 'pm') call(G.onPointerMove, pointer);
+    else if (k === 'out') pointer.inside = false;
+    else if (k === 'tap') call(G.onTap, pointer);
+    else if (k === 'long') call(G.onLongPress, pointer);
+    else if (k === 'swipe') call(G.onSwipe, e.dir, pointer);
+    else if (k === 'pinch') call(G.onPinch, e.scale, pointer);
+    else if (k === 'wheel') { pointer.wheelX += e.dx; pointer.wheelY += e.dy; call(G.onWheel, e.dx, e.dy, pointer); }
+  }
+}
+function tick(m) {
+  if (dead) return;
+  try {
+    now += m.dt; self.deltaTime = m.dt / 1000; self.frameCount++;
+    hit = new Set(); rep = new Set(); pointer.pressed = pointer.released = false; pointer.wheelX = pointer.wheelY = 0;
+    for (const e of m.ev) input(e);
+    const due = waits.filter(w => w[0] <= now); waits = waits.filter(w => w[0] > now); due.forEach(w => w[1]());
+    if (!busy) run(G.loop);
+    if (due.length) setTimeout(() => dead || flush(), 0); else flush();
+  } catch (e) { fail(e); }
+}
+self.__start = g => {
+  G = g;
+  self.onmessage = m => {
+    m = m.data;
+    if (m.t === 'tick') return tick(m);
+    store = m.store;
+    try { if (!G.loop && !G.init && !G.setup) throw new Error('Le jeu doit définir init() et loop().'); run(G.init || G.setup); if (!dead) flush(); } catch (e) { fail(e); }
+  };
+  post({ t: 'ready' });
+};
+})();
+</script>
+
+<!-- ===== MODÈLE d'un nouveau jeu ===== -->
+<script type="text/plain" id="tpl">
+// Mon jeu : attrape les étoiles !
+// init() s'exécute une fois, loop() à chaque image (60 fois par seconde au plus).
+
+let x, y, etoile, score;
+
+function init() {
+  setScreen(80, 24);          // colonnes, lignes : la taille est libre
+  setBackground(BLACK);       // couleur de fond de tout l'écran
+  setColor(LIGHTGRAY);        // couleur du texte
+  setFont("menlo");           // menlo, courier, plex, vt323, pixel
+  x = WIDTH / 2; y = HEIGHT / 2; score = 0;
+  placerEtoile();
+}
+
+function placerEtoile() {
+  etoile = { x: random(1, WIDTH - 1), y: random(2, HEIGHT - 1) };
+}
+
+function loop() {
+  // 1. Lire les entrées : vitesse en cases par seconde
+  const v = 30 * deltaTime;
+  if (keyDown("ArrowLeft"))  x -= v;
+  if (keyDown("ArrowRight")) x += v;
+  if (keyDown("ArrowUp"))    y -= v / 2;
+  if (keyDown("ArrowDown"))  y += v / 2;
+  // doigt, souris ou stylet : le personnage va vers le pointeur
+  if (pointer.down) {
+    x += constrain(pointer.fx - x, -v, v);
+    y += constrain(pointer.fy - y, -v / 2, v / 2);
+  }
+  x = constrain(x, 1, WIDTH - 1.01);
+  y = constrain(y, 2, HEIGHT - 1.01);
+
+  // 2. Règles du jeu
+  if (Math.floor(x) === etoile.x && Math.floor(y) === etoile.y) {
+    score++;
+    tone(880, 80);
+    placerEtoile();
+  }
+
+  // 3. Dessiner
+  cls();
+  printAt(1, 0, "Score : " + score, YELLOW);
+  box(0, 1, WIDTH, HEIGHT - 1, "single", GRAY);
+  put(etoile.x, etoile.y, "⭐");
+  put(x, y, "🐱");
+}
+
+// Facultatif : réagir à un événement au moment où il arrive
+function onKey(touche) {
+  if (touche === "r") init();
+}
+</script>
+
+<!-- ===== JEU : démineur ===== -->
+<script type="text/plain" id="g-mines">
+// DÉMINEUR
+// Toucher / clic : découvrir     Appui long / clic droit : drapeau
+// Clavier : flèches, Espace (découvrir), F (drapeau), N (nouvelle partie), 1 2 3 (niveau)
+
+const NIVEAUX = [                     // chaque niveau choisit la taille du terminal
+  { nom: "Facile", l: 9,  h: 9,  mines: 10, colonnes: 40 },
+  { nom: "Moyen",  l: 16, h: 16, mines: 40, colonnes: 56 },
+  { nom: "Expert", l: 30, h: 16, mines: 99, colonnes: 94 },
+];
+const CHIFFRES = [0, LIGHTBLUE, LIGHTGREEN, LIGHTRED, PINK, YELLOW, LIGHTCYAN, WHITE, LIGHTGRAY];
+const LARG = 3;                       // une case du jeu = 3 colonnes, 1 ligne
+
+let niv, cases, ox, oy = 3, cur, etat, debut, temps, modeDrapeau = false, clavier = false;
+
+function init() {
+  nouvelle(load("niveau", 0));
+}
+
+function nouvelle(n) {
+  if (n !== undefined) {
+    niv = n; save("niveau", n);
+    setScreen(NIVEAUX[n].colonnes, NIVEAUX[n].h + 5);
+  }
+  const N = NIVEAUX[niv];
+  cases = Array.from({ length: N.l * N.h }, () => ({ mine: false, vue: false, drapeau: false, n: 0 }));
+  ox = (WIDTH - N.l * LARG) >> 1;
+  cur = { x: N.l >> 1, y: N.h >> 1 };
+  etat = "pret"; temps = 0;
+}
+
+const en = (x, y) => { const N = NIVEAUX[niv]; return x < 0 || y < 0 || x >= N.l || y >= N.h ? null : cases[y * N.l + x]; };
+function voisins(x, y) {
+  const r = [];
+  for (let j = y - 1; j <= y + 1; j++) for (let i = x - 1; i <= x + 1; i++)
+    if ((i !== x || j !== y) && en(i, j)) r.push([i, j]);
+  return r;
+}
+
+function poserMines(x, y) {           // le premier coup est toujours sûr
+  const N = NIVEAUX[niv];
+  let reste = N.mines;
+  while (reste) {
+    const i = random(N.l), j = random(N.h), c = en(i, j);
+    if (c.mine || (Math.abs(i - x) < 2 && Math.abs(j - y) < 2)) continue;
+    c.mine = true; reste--;
+    voisins(i, j).forEach(([a, b]) => en(a, b).n++);
+  }
+  etat = "jeu"; debut = millis();
+}
+
+function decouvrir(x, y) {
+  const c = en(x, y);
+  if (!c || c.drapeau || etat === "gagne" || etat === "perdu") return;
+  if (etat === "pret") poserMines(x, y);
+  if (c.vue) {                        // chiffre déjà satisfait : ouvrir autour
+    const v = voisins(x, y);
+    if (c.n && v.filter(([a, b]) => en(a, b).drapeau).length === c.n)
+      v.forEach(([a, b]) => { if (!en(a, b).vue) ouvrir(a, b); });
+  } else ouvrir(x, y);
+  if (etat === "jeu" && cases.every(c => c.vue || c.mine)) gagner();
+}
+
+function ouvrir(x, y) {
+  const pile = [[x, y]];
+  tone(520, 25);
+  while (pile.length) {
+    const [i, j] = pile.pop(), c = en(i, j);
+    if (c.vue || c.drapeau) continue;
+    c.vue = true;
+    if (c.mine) { etat = "perdu"; c.boum = true; tone(90, 500, { type: "sawtooth" }); return; }
+    if (!c.n) pile.push(...voisins(i, j));
+  }
+}
+
+function gagner() {
+  etat = "gagne";
+  [523, 659, 784, 1047].forEach((f, i) => tone(f, 120, { delay: i * 120 }));
+  temps = Math.floor((millis() - debut) / 1000);
+  if (temps < load("record" + niv, 9999)) save("record" + niv, temps);
+}
+
+function drapeau(x, y) {
+  const c = en(x, y);
+  if (!c || c.vue || etat === "gagne" || etat === "perdu") return;
+  c.drapeau = !c.drapeau;
+  tone(c.drapeau ? 700 : 400, 40);
+}
+
+// ---------- Entrées ----------
+function caseSous(p) {
+  const x = Math.floor((p.x - ox) / LARG), y = p.y - oy;
+  return en(x, y) ? { x, y } : null;
+}
+
+function onTap(p) {
+  clavier = false;
+  if (p.y === 1) {                    // boutons du haut
+    if (p.x >= 1 && p.x < 13) return nouvelle();
+    if (p.x >= 15 && p.x < 29) { modeDrapeau = !modeDrapeau; return; }
+  }
+  if (p.y === HEIGHT - 1) {           // niveaux
+    const n = Math.floor((p.x - 1) / 12);
+    if (n >= 0 && n < 3) return nouvelle(n);
+  }
+  const c = caseSous(p);
+  if (!c) return;
+  cur = c;
+  if (p.button === 2 || (modeDrapeau && !en(c.x, c.y).vue)) drapeau(c.x, c.y);
+  else decouvrir(c.x, c.y);
+}
+
+function onLongPress(p) {
+  const c = caseSous(p);
+  if (c) { cur = c; modeDrapeau ? decouvrir(c.x, c.y) : drapeau(c.x, c.y); }
+}
+
+function onKey(k) {
+  const N = NIVEAUX[niv];
+  clavier = true;
+  if (k === "ArrowLeft")  cur.x = (cur.x + N.l - 1) % N.l;
+  if (k === "ArrowRight") cur.x = (cur.x + 1) % N.l;
+  if (k === "ArrowUp")    cur.y = (cur.y + N.h - 1) % N.h;
+  if (k === "ArrowDown")  cur.y = (cur.y + 1) % N.h;
+  if (k === "Space" || k === "Enter") decouvrir(cur.x, cur.y);
+  k = k.toLowerCase();
+  if (k === "f") drapeau(cur.x, cur.y);
+  if (k === "n") nouvelle();
+  if ("123".includes(k)) nouvelle(k - 1);
+}
+
+// ---------- Affichage ----------
+function loop() {
+  const N = NIVEAUX[niv], fini = etat === "gagne" || etat === "perdu";
+  if (etat === "jeu") temps = Math.floor((millis() - debut) / 1000);
+  cls();
+
+  const rec = load("record" + niv, null);
+  const restantes = N.mines - cases.filter(c => c.drapeau).length;
+  printAt(1, 0, "💣 " + restantes, WHITE);
+  printAt(9, 0, "⏰ " + temps + " s", WHITE);
+  printAt(19, 0, rec === null ? "aucun record" : "record " + rec + " s", GRAY);
+  const tete = etat === "perdu" ? "😵" : etat === "gagne" ? "😎" : pointer.down ? "😮" : "🙂";
+  printAt(1, 1, " " + tete + " Nouveau  ", BLACK, LIGHTGRAY);
+  printAt(15, 1, modeDrapeau ? " 🚩 Drapeau   " : " 👆 Découvrir ", modeDrapeau ? WHITE : BLACK, modeDrapeau ? RED : LIGHTGRAY);
+
+  // Grille
+  box(ox - 1, oy - 1, N.l * LARG + 2, N.h + 2, "single", GRAY);
+  const survol = clavier ? cur : pointer.inside && pointer.type !== "touch" ? caseSous(pointer) : null;
+  for (let y = 0; y < N.h; y++) for (let x = 0; x < N.l; x++) {
+    const c = en(x, y), px = ox + x * LARG, py = oy + y;
+    const vise = survol && survol.x === x && survol.y === y;
+    const fond = c.boum ? RED : fini && c.mine && !c.drapeau ? "#8a8a8a" : vise ? YELLOW : c.vue ? BLACK : (x + y) % 2 ? "#3a3a3a" : "#2c2c2c";
+    fill(px, py, LARG, 1, " ", WHITE, fond);
+    let g = " ", coul = WHITE;
+    if (fini && c.mine && !c.drapeau) g = c.boum ? "💥" : "💣";
+    else if (c.drapeau) g = fini && !c.mine ? "❌" : "🚩";
+    else if (c.vue && c.n) { g = c.n; coul = vise ? BLACK : CHIFFRES[c.n]; }
+    setStyle({ bold: true });
+    put(px + 1, py, g, coul, KEEP);   // au centre des 3 colonnes
+    setStyle();
+  }
+
+  if (fini) center(HEIGHT - 2, etat === "gagne" ? " Gagné en " + temps + " s ! " : " Perdu ! N : rejouer ", BLACK, etat === "gagne" ? LIGHTGREEN : LIGHTRED);
+  NIVEAUX.forEach((n, i) => printAt(1 + i * 12, HEIGHT - 1, (" " + (i + 1) + " " + n.nom).padEnd(11), i === niv ? BLACK : LIGHTGRAY, i === niv ? YELLOW : BLACK));
+}
+</script>
+
+<!-- ===== JEU : dinosaure ===== -->
+<script type="text/plain" id="g-dino">
+// DINOSAURE : cours, saute les cactus, baisse-toi sous les oiseaux
+// Clavier : Espace ou flèche haut (sauter), flèche bas (se baisser)
+// Doigt, stylet, souris : à gauche de l'écran se baisser, ailleurs sauter
+// Un appui long saute plus haut.
+
+// L'écran fait 96x24 cases. Chaque case contient 2 pixels carrés superposés,
+// dessinés avec le demi-bloc "▀" : cela donne une image de 96x48 pixels.
+const L = 96, H = 48, SOL = 41;       // SOL : ligne du sol, en pixels
+const GRAVITE = 367, SAUT = 121, VITESSE = 55, VITESSE_MAX = 125;
+
+// ---------- Dessins : "#" = pixel plein ----------
+const image = t => t.trim().split("\n").map(l => l.trim());
+const TETE = `
+  ......######
+  .....##.####
+  .....#######
+  .....####...
+  #...######..
+  ##.######.#.
+  #########...
+  .#######....
+  ..#####.....`;
+const COURSE = [
+  image(TETE + "\n..##.##.....\n..#...#.....\n..##........"),
+  image(TETE + "\n..##.##.....\n..#..##.....\n.....##....."),
+];
+const DEBOUT = image(TETE + "\n..##.##.....\n..#...#.....\n..##..##....");
+const BAISSE = [
+  image(`#........######.\n##########.####.\n###############.\n.###########....\n..#######.......\n..##..#.........\n......##........`),
+  image(`#........######.\n##########.####.\n###############.\n.###########....\n..#######.......\n..#...##........\n..##............`),
+];
+const PETIT = image(`..#..\n..#.#\n#.#.#\n#.###\n###..\n..#..\n..#..\n..#..`);
+const GRAND = image(`...#...\n..##...\n..##..#\n#.##..#\n#.##..#\n#.#####\n#.##...\n####...\n..##...\n..##...\n..##...`);
+const OISEAU = [
+  image(`...##....\n..#.##...\n#########\n...####..\n.........`),
+  image(`.........\n..#......\n#########\n...####..\n...##....`),
+];
+const NUAGE = image(`...####....\n.########..\n###########`);
+
+let pix = new Array(L * H), etat, nuit, dino, obstacles, nuages, etoiles, cailloux;
+let vitesse, distance, score, prochain, tampon, arret, attente;
+
+function init() {
+  setScreen(L, H / 2);
+  frameRate(60);
+  etat = "pret";
+  preparer();
+}
+
+function preparer() {
+  dino = { y: 0, vy: 0, baisse: false };   // y : hauteur au-dessus du sol
+  obstacles = [];
+  vitesse = VITESSE; distance = 0; score = 0; tampon = 0; prochain = 70;
+  nuages = [20, 55, 88].map(x => ({ x, y: random(5, 16) }));
+  etoiles = Array.from({ length: 14 }, () => [random(L), random(3, 24)]);
+  cailloux = Array.from({ length: 26 }, () => [random(L * 2), random(1, 5), random(1, 4)]);
+  ambiance(true);
+}
+
+function ambiance(n) {                 // nuit : fond noir ; jour : fond clair
+  nuit = n;
+  setBackground(n ? "#000000" : "#eeeeee");
+}
+
+// ---------- Commandes ----------
+const zoneBas = p => p.x < WIDTH / 3;
+function veutSauter() {
+  return keyPressed("Space") || keyPressed("ArrowUp") || (pointer.pressed && !zoneBas(pointer));
+}
+function sautTenu() {
+  return keyDown("Space") || keyDown("ArrowUp") || (pointer.down && !zoneBas(pointer));
+}
+function veutSeBaisser() {
+  return keyDown("ArrowDown") || (pointer.down && zoneBas(pointer));
+}
+
+// ---------- Règles ----------
+function ajouterObstacle() {
+  const volant = score > 200 && random(100) < 28;
+  if (volant) {
+    const h = [2, 9, 17][random(3)];   // sauter, se baisser, ou laisser passer
+    obstacles.push({ x: L, h, img: OISEAU, vol: true });
+  } else if (random(100) < 35) {
+    obstacles.push({ x: L, h: 0, img: [GRAND] });
+  } else {
+    const n = 1 + random(vitesse > 85 ? 3 : 2);
+    for (let i = 0; i < n; i++) obstacles.push({ x: L + i * 6, h: 0, img: [PETIT] });
+  }
+  // assez de place pour retomber et réagir, quelle que soit la vitesse
+  prochain = 18 + vitesse * (1.05 + Math.random() * 0.9);
+}
+
+function imageDino() {
+  if (dino.baisse && dino.y === 0) return BAISSE[Math.floor(distance / 7) % 2];
+  if (dino.y > 0 || etat !== "course") return DEBOUT;
+  return COURSE[Math.floor(distance / 7) % 2];
+}
+const imageObstacle = o => o.img[o.vol ? Math.floor(millis() / 160) % 2 : 0];
+
+function touche(a, ax, ay, b, bx, by) { // collision au pixel près
+  ax = Math.round(ax); ay = Math.round(ay); bx = Math.round(bx); by = Math.round(by);
+  for (let j = 0; j < a.length; j++) for (let i = 0; i < a[j].length; i++) {
+    if (a[j][i] !== "#") continue;
+    const l = b[ay + j - by];
+    if (l && l[ax + i - bx] === "#") return true;
+  }
+  return false;
+}
+const DX = 8;                          // position du dinosaure à l'écran
+const haut = (img, h) => SOL - h - img.length;
+
+function avancer(dt) {
+  vitesse = Math.min(VITESSE_MAX, vitesse + 1.1 * dt);
+  distance += vitesse * dt;
+
+  tampon -= dt;                        // un appui juste avant l'atterrissage compte
+  dino.baisse = veutSeBaisser();
+  if (tampon > 0 && dino.y === 0 && !dino.baisse) { dino.vy = SAUT; dino.y = 0.01; tampon = 0; tone(620, 50); }
+  if (dino.y > 0) {
+    if (dino.vy > 55 && !sautTenu()) dino.vy = 55;       // appui bref : petit saut
+    dino.vy -= GRAVITE * (dino.baisse ? 2.5 : 1) * dt;   // flèche bas : retomber vite
+    dino.y += dino.vy * dt;
+    if (dino.y <= 0) { dino.y = 0; dino.vy = 0; }
+  }
+
+  obstacles.forEach(o => { o.x -= vitesse * (o.vol ? 1.1 : 1) * dt; });
+  obstacles = obstacles.filter(o => o.x > -12);
+  prochain -= vitesse * dt;
+  if (prochain <= 0) ajouterObstacle();
+
+  nuages.forEach(n => { n.x -= vitesse * 0.15 * dt; if (n.x < -12) { n.x = L + random(20); n.y = random(5, 16); } });
+
+  const avant = score;
+  score = Math.floor(distance / 6);
+  if (Math.floor(score / 100) > Math.floor(avant / 100)) { tone(880, 70); tone(1175, 120, { delay: 80 }); }
+  if (Math.floor(score / 500) > Math.floor(avant / 500)) ambiance(!nuit);
+
+  const d = imageDino();
+  if (obstacles.some(o => { const b = imageObstacle(o); return touche(d, DX, haut(d, dino.y), b, o.x, haut(b, o.h)); })) perdre();
+}
+
+function perdre() {
+  etat = "perdu"; arret = millis();
+  tone(160, 120, { type: "sawtooth" }); tone(90, 260, { type: "sawtooth", delay: 120 });
+  if (score > load("record", 0)) save("record", score);
+}
+
+function loop() {
+  if (etat === "course") {
+    if (veutSauter()) tampon = 0.12;
+    const n = Math.max(1, Math.ceil(deltaTime * 60 - 0.2));   // petits pas : pas de collision manquée
+    for (let i = 0; i < n && etat === "course"; i++) avancer(deltaTime / n);
+  } else if ((veutSauter() || keyPressed("Enter")) && (etat === "pret" || millis() - arret > 400)) {
+    if (etat === "perdu") preparer();
+    etat = "course"; tampon = 0.12;
+  }
+  dessiner();
+}
+
+// ---------- Affichage ----------
+function dessin(img, x, y, c) {
+  x = Math.round(x); y = Math.round(y);
+  for (let j = 0; j < img.length; j++) for (let i = 0; i < img[j].length; i++)
+    if (img[j][i] === "#") point(x + i, y + j, c);
+}
+function point(x, y, c) { if (x >= 0 && x < L && y >= 0 && y < H) pix[y * L + x] = c; }
+
+function dessiner() {
+  const fond = nuit ? rgb(0, 0, 0) : rgb(238, 238, 238), encre = nuit ? rgb(200, 200, 200) : rgb(75, 75, 75);
+  const pale = nuit ? rgb(62, 62, 62) : rgb(205, 205, 205);
+  const vert = nuit ? rgb(123, 224, 127) : rgb(38, 120, 52), dinoC = nuit ? rgb(255, 224, 102) : rgb(75, 75, 75), rouge = nuit ? rgb(255, 107, 94) : rgb(190, 40, 40);
+  pix.fill(fond);
+
+  if (nuit) etoiles.forEach(([x, y]) => point(x, y, encre));
+  nuages.forEach(n => dessin(NUAGE, n.x, n.y, pale));
+  for (let x = 0; x < L; x++) point(x, SOL - 1, encre);
+  cailloux.forEach(([x, y, l]) => {
+    const px = Math.floor((((x - distance) % (L * 2)) + L * 2) % (L * 2));
+    for (let i = 0; i < l; i++) point(px + i, SOL + y, pale);
+  });
+  obstacles.forEach(o => { const b = imageObstacle(o); dessin(b, o.x, haut(b, o.h), o.vol ? rouge : vert); });
+  const d = imageDino();
+  dessin(d, DX, haut(d, dino.y), etat === "perdu" ? rouge : dinoC);
+
+  // Deux pixels par case : le haut en couleur de texte, le bas en couleur de fond
+  cls();
+  for (let y = 0; y < H / 2; y++) for (let x = 0; x < L; x++) {
+    const a = pix[2 * y * L + x], b = pix[(2 * y + 1) * L + x];
+    if (a !== fond || b !== fond) put(x, y, "▀", a, b);
+  }
+
+  const n5 = n => String(n).padStart(5, "0"), rec = load("record", 0);
+  printAt(WIDTH - 22, 0, "Record " + n5(rec) + "    " + n5(score), encre);
+  if (etat === "pret") {
+    center(6, "Espace ou toucher à droite : sauter", encre);
+    center(8, "Flèche bas ou toucher à gauche : se baisser", encre);
+  }
+  if (etat === "perdu") {
+    center(6, " P E R D U ", nuit ? BLACK : WHITE, rouge);
+    center(8, "Saute pour recommencer", encre);
+  }
+}
+</script>
+
+<!-- ===== JEU : atelier de dessin et test des entrées ===== -->
+<script type="text/plain" id="g-atelier">
+// ATELIER : dessiner et vérifier toutes les entrées
+// Stylet : la pression change la densité. Deux doigts : pincer pour changer la taille.
+// Molette ou deux doigts sur le trackpad : changer de couleur.   C : effacer
+
+const COULEURS = [WHITE, YELLOW, "#ff9f43", LIGHTRED, PINK, LIGHTBLUE, LIGHTCYAN, LIGHTGREEN, BLACK];
+const TAMPONS = ["🌵", "🌙", "⛺", "🐫", "✨"];
+const FOND = "#000000", ENCRE = "#303030";
+let coul = 1, tampon = -1, taille = 1, tailleBase = 1, dernier = null, info = "aucun", touche = "aucune", defil = 0;
+
+function init() {
+  setScreen(80, 24);
+  setBackground(FOND);
+  effacer();
+}
+
+function effacer() {
+  cls();
+  fill(0, 0, WIDTH, 3, " ", WHITE, ENCRE);
+  fill(0, 23, WIDTH, 1, " ", WHITE, ENCRE);
+}
+
+function tracer(p) {
+  if (p.y < 3 || p.y > 22) { dernier = null; return; }
+  const a = dernier || p, n = Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y), 1);
+  const force = p.type === "pen" ? p.pressure : 1;
+  const g = force < 0.15 ? "░" : force < 0.35 ? "▒" : force < 0.6 ? "▓" : "█";
+  for (let i = 0; i <= n; i++) {
+    const x = Math.round(a.x + (p.x - a.x) * i / n), y = Math.round(a.y + (p.y - a.y) * i / n);
+    for (let j = 0; j < taille; j++) for (let k = 0; k < taille; k++)
+      if (y + j < 23) put(x + k, y + j, g, COULEURS[coul], FOND);
+  }
+  dernier = { x: p.x, y: p.y };
+}
+
+function onPointerDown(p) {
+  dernier = null; tailleBase = taille;
+  if (p.y === 23) {
+    const i = Math.floor((p.x - 1) / 4);
+    if (i >= 0 && i < COULEURS.length) { coul = i; tampon = -1; }
+    else if (i >= 10 && i < 10 + TAMPONS.length) tampon = i - 10;
+    else if (p.x >= 70) effacer();
+  } else if (tampon >= 0 && p.y > 2) put(p.x, p.y, TAMPONS[tampon], WHITE, KEEP);
+  else if (touches.length < 2) tracer(p);
+}
+function onPointerMove(p) { if (p.down && tampon < 0 && touches.length < 2) tracer(p); }
+function onPointerUp()    { dernier = null; }
+function onTap(p)         { info = p.button === 2 ? "clic droit" : "toucher"; }
+function onLongPress()    { info = "appui long"; }
+function onSwipe(dir)     { info = "glissé " + dir; }
+function onPinch(s)       { taille = constrain(Math.round(tailleBase * s), 1, 5); info = "pincer x" + s.toFixed(2); }
+function onWheel(dx, dy) {
+  defil += dy; info = "défilement";
+  if (Math.abs(defil) > 40) { coul = (coul + (defil > 0 ? 1 : COULEURS.length - 1)) % COULEURS.length; tampon = -1; defil = 0; }
+}
+function onKey(k) { touche = k; if (k.toLowerCase() === "c") effacer(); }
+
+function loop() {
+  const p = pointer, noms = { mouse: "souris/trackpad", touch: "doigt", pen: "stylet" };
+  fill(0, 0, WIDTH, 3, " ", WHITE, ENCRE);
+  printAt(1, 0, `${noms[p.type]}  x ${p.x}  y ${p.y}  ${p.down ? "appuyé" : p.inside ? "survol" : "absent"}`, YELLOW, KEEP);
+  printAt(48, 0, "pression " + "█".repeat(Math.round(p.pressure * 12)).padEnd(12, "░") + " " + p.pressure.toFixed(2), WHITE, KEEP);
+  printAt(1, 1, `Inclinaison ${p.tiltX}° ${p.tiltY}°   doigts ${touches.length}   bouton ${p.button}`, WHITE, KEEP);
+  printAt(48, 1, "geste : " + info, WHITE, KEEP);
+  printAt(1, 2, `Touche ${touche}${keyDown("Shift") ? " + Maj" : ""}   taille ${taille}   ${Math.round(1 / Math.max(deltaTime, 0.001))} images/s`, LIGHTCYAN, KEEP);
+  COULEURS.forEach((c, i) => printAt(1 + i * 4, 23, i === coul && tampon < 0 ? "▐██▌" : " ██ ", c, ENCRE));
+  TAMPONS.forEach((t, i) => printAt(41 + i * 4, 23, " " + t + " ", WHITE, tampon === i ? "#8a4a8f" : ENCRE));
+  printAt(70, 23, " Effacer ", BLACK, YELLOW);
+}
+</script>
+
+<!-- ===== PAGE : terminal, entrées, menu ===== -->
+<script>
+'use strict';
+{
+const $ = id => document.getElementById(id), body = document.body;
+let W = 80, H = 24, N = W * H, ratio = 2;
+const text = id => $(id).textContent.replace(/^\n/, '').trimEnd() + '\n';
+const ls = { get(k, d) { try { const v = localStorage.getItem('ansi.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem('ansi.' + k, JSON.stringify(v)); return true; } catch { return false; } } };
+
+/* ---------- Écran ---------- */
+const cv = $('screen'), ctx = cv.getContext('2d', { alpha: false }), stage = $('stage');
+const atlas = document.createElement('canvas'), actx = atlas.getContext('2d', { alpha: false });
+atlas.width = atlas.height = 2048;
+const FONTS = { menlo: 'Menlo,ui-monospace,"SF Mono",Consolas,monospace', courier: '"Courier New",Courier,monospace', plex: '"IBM Plex Mono",Menlo,monospace', vt323: 'VT323,Menlo,monospace', pixel: '"Press Start 2P",Menlo,monospace' };
+const empty = () => Array.from({ length: N }, () => [' ', 0, 0, 0]);
+let scr = empty();
+let cw = 10, ch = 20, fam = FONTS.menlo, fsize = 16, fbase = 0, tiles = new Map(), slot = 0, curPos = -1, blinkOn = true;
+const css = c => '#' + c.toString(16).padStart(6, '0');
+
+function metrics() {
+  actx.font = '100px ' + fam;
+  const m = actx.measureText('M'), a = m.fontBoundingBoxAscent || 93, d = m.fontBoundingBoxDescent || 24;
+  fsize = Math.min(ch / (a + d), cw / m.width) * 100;
+  fbase = (ch + (m.actualBoundingBoxAscent || 73) * fsize / 100) / 2; // majuscules centrées en hauteur
+  tiles.clear(); slot = 0;
+}
+function layout() {
+  const r = stage.getBoundingClientRect(), dpr = window.devicePixelRatio || 1; if (r.width < 40 || r.height < 40) return;
+  let w = Math.floor(r.width * dpr / W), h = Math.min(Math.round(ratio * w), Math.floor(r.height * dpr / H));
+  w = Math.min(w, Math.ceil(h / ratio));
+  w = Math.max(3, w); h = Math.max(3, h);
+  if (w !== cw || h !== ch || cv.width !== w * W || cv.height !== h * H) { cw = w; ch = h; cv.width = w * W; cv.height = h * H; metrics(); all(); }
+  cv.style.width = cv.width / dpr + 'px'; cv.style.height = cv.height / dpr + 'px';
+}
+// Cadres : bras haut, droite, bas, gauche (1 fin, 2 épais, 3 double)
+const ARMS = {}; {
+  const shapes = [[0,1,0,1],[1,0,1,0],[0,1,1,0],[0,0,1,1],[1,1,0,0],[1,0,0,1],[1,1,1,0],[1,0,1,1],[0,1,1,1],[1,1,0,1],[1,1,1,1]];
+  [['─│┌┐└┘├┤┬┴┼', 1], ['━┃┏┓┗┛┣┫┳┻╋', 2], ['═║╔╗╚╝╠╣╦╩╬', 3]].forEach(([s, k]) => [...s].forEach((c, i) => ARMS[c] = shapes[i].map(v => v * k)));
+}
+const EIGHTHS = '▁▂▃▄▅▆▇█', LEFTS = '▏▎▍▌▋▊▉';
+function special(c, g, x, y, fg, bg) { // blocs et cadres tracés au pixel : aucun joint visible
+  c.fillStyle = fg; let i;
+  if ((i = EIGHTHS.indexOf(g)) >= 0) { const h = Math.round(ch * (i + 1) / 8); c.fillRect(x, y + ch - h, cw, h); return true; }
+  if ((i = LEFTS.indexOf(g)) >= 0) { c.fillRect(x, y, Math.round(cw * (i + 1) / 8), ch); return true; }
+  if (g === '▀') { c.fillRect(x, y, cw, ch - Math.round(ch / 2)); return true; }
+  if (g === '▐') { const w = Math.round(cw / 2); c.fillRect(x + w, y, cw - w, ch); return true; }
+  if ((i = '░▒▓'.indexOf(g)) >= 0) { c.globalAlpha = [.28, .52, .76][i]; c.fillRect(x, y, cw, ch); c.globalAlpha = 1; return true; }
+  const t = Math.max(1, Math.round(cw / 9)), mx = x + (cw >> 1), my = y + (ch >> 1);
+  if ((i = '╭╮╰╯'.indexOf(g)) >= 0) {
+    const r = cw >> 1, h = t / 2, X = mx + (t % 2 ? .5 : 0), Y = my + (t % 2 ? .5 : 0), right = i % 2 === 0, dn = i < 2;
+    c.strokeStyle = fg; c.lineWidth = t; c.beginPath(); c.moveTo(X, dn ? y + ch : y); c.lineTo(X, Y + (dn ? r : -r)); c.quadraticCurveTo(X, Y, X + (right ? r : -r), Y); c.lineTo(right ? x + cw : x, Y); c.stroke(); return true;
+  }
+  const a = ARMS[g]; if (!a) return false;
+  const band = b => { // b = épaisseur ; les bras se rejoignent au centre
+    const p = mx - (b >> 1), q = my - (b >> 1);
+    if (a[0]) c.fillRect(p, y, b, q + b - y); if (a[2]) c.fillRect(p, q, b, y + ch - q);
+    if (a[3]) c.fillRect(x, q, p + b - x, b); if (a[1]) c.fillRect(p, q, x + cw - p, b);
+  };
+  const k = Math.max(...a); band(k === 3 ? 3 * t : k === 2 ? 2 * t : t);
+  if (k === 3) { c.fillStyle = bg; band(t); }
+  return true;
+}
+const ICON = /\p{Emoji_Presentation}|\ufe0f|\u200d/u, SYM = /[\p{So}\p{Extended_Pictographic}]/u;
+function glyph(c, x, y, g, fg, bg, at) { // une case : lettres sur une ligne de base commune, symboles et emojis centrés
+  c.save(); c.beginPath(); c.rect(x, y, cw, ch); c.clip();
+  c.fillStyle = bg; c.fillRect(x, y, cw, ch);
+  if (!special(c, g, x, y, fg, bg)) {
+    const icon = ICON.test(g), sym = icon || (g > '\xff' && SYM.test(g));
+    c.fillStyle = fg; c.textBaseline = 'alphabetic'; c.textAlign = 'left';
+    c.font = icon ? fsize + 'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",' + fam : (at & 1 ? '700 ' : '') + fsize + 'px ' + fam;
+    if (sym && !icon) g += '\ufe0e';
+    const m = c.measureText(g);
+    if (sym) {
+      const L = m.actualBoundingBoxLeft, r = m.actualBoundingBoxRight, A = m.actualBoundingBoxAscent, D = m.actualBoundingBoxDescent, s = Math.min(icon ? 9 : 1, cw / (L + r || 1), ch / (A + D || 1));
+      c.translate(x + cw / 2, y + ch / 2); c.scale(s, s); c.fillText(g, (L - r) / 2, (A - D) / 2);
+    } else { const s = Math.min(1, cw * 1.02 / (m.width || 1)); c.translate(x + (cw - m.width * s) / 2, y + fbase); c.scale(s, 1); c.fillText(g, 0, 0); }
+  }
+  c.restore();
+  if (at & 2) { c.fillStyle = fg; const t = Math.max(1, Math.round(ch / 16)); c.fillRect(x, y + ch - 2 * t, cw, t); }
+}
+function paint(i) {
+  const s = scr[i], inv = s[3] & 4, fg = css(inv ? s[2] : s[1]), bg = css(inv ? s[1] : s[2]), x = i % W * cw, y = (i / W | 0) * ch;
+  if ((s[0] === ' ' && !(s[3] & 2)) || (s[3] & 8 && !blinkOn)) { ctx.fillStyle = bg; ctx.fillRect(x, y, cw, ch); return; }
+  const key = s[0] + fg + bg + (s[3] & 3); let t = tiles.get(key);
+  if (!t) {
+    const cols = Math.max(1, Math.floor(2048 / cw)), max = cols * Math.max(1, Math.floor(2048 / ch));
+    if (slot >= max) { tiles.clear(); slot = 0; }
+    t = [slot % cols * cw, Math.floor(slot / cols) * ch]; slot++; tiles.set(key, t);
+    glyph(actx, t[0], t[1], s[0], fg, bg, s[3]);
+  }
+  ctx.drawImage(atlas, t[0], t[1], cw, ch, x, y, cw, ch);
+}
+function all() { for (let i = 0; i < N; i++) paint(i); cursor(); }
+function cursor() { if (curPos >= 0 && blinkOn) { ctx.fillStyle = css(scr[curPos][1]); const t = Math.max(2, ch >> 3); ctx.fillRect(curPos % W * cw, ((curPos / W | 0) + 1) * ch - t, cw, t); } }
+const under = i => i >= 0 && i < N && paint(i);
+function apply(m) {
+  if (m.conf.size) { [W, H, ratio] = m.conf.size; N = W * H; scr = empty(); curPos = -1; layout(); all(); }
+  under(curPos);
+  const d = m.d;
+  for (let k = 0; k < d.length; k += 5) { const s = scr[d[k]]; s[0] = d[k + 1]; s[1] = d[k + 2]; s[2] = d[k + 3]; s[3] = d[k + 4]; }
+  for (let k = 0; k < d.length; k += 5) paint(d[k]);
+  curPos = m.cur; cursor();
+  if (m.conf.bg !== undefined) stage.style.background = css(m.conf.bg);
+  if (m.conf.fps) fps = m.conf.fps;
+  if (m.conf.font) setFont(m.conf.font);
+  m.snd.forEach(sound); m.logs.forEach(l => log(l));
+  if (m.sets.length) { const k = 'data.' + playing, o = ls.get(k, {}); m.sets.forEach(([a, v]) => { o[a] = v === undefined ? null : JSON.parse(v); }); ls.set(k, o); }
+}
+function setFont(f) {
+  const v = FONTS[f.toLowerCase()] || f + ',Menlo,monospace'; if (v === fam) return;
+  fam = v; metrics(); all();
+  if (document.fonts) Promise.all([document.fonts.load('20px ' + v), document.fonts.load('700 20px ' + v)]).then(() => { if (fam === v) { metrics(); all(); } }, () => {});
+}
+setInterval(() => { blinkOn = !blinkOn; for (let i = 0; i < N; i++) if (scr[i][3] & 8) paint(i); under(curPos); cursor(); }, 500);
+
+/* ---------- Son ---------- */
+let ac = null, voices = new Set();
+function wake() { try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state !== 'running') ac.resume(); } catch {} }
+function sound(s) {
+  if (!s) { voices.forEach(o => { try { o.stop(); } catch {} }); voices.clear(); return; }
+  if (!ac || ac.state !== 'running') return;
+  const [f, ms, type, vol, wait] = s, o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + wait / 1000, e = t + ms / 1000;
+  o.type = ['sine', 'square', 'sawtooth', 'triangle'].includes(type) ? type : 'square'; o.frequency.value = +f || 440;
+  g.gain.setValueAtTime(Math.min(1, vol), t); g.gain.setValueAtTime(Math.min(1, vol), Math.max(t, e - .015)); g.gain.linearRampToValueAtTime(0, e);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(e); voices.add(o); o.onended = () => voices.delete(o);
+}
+
+/* ---------- Exécution : un Worker par partie, cadence limitée à 60 images/s ---------- */
+const engine = $('engine').textContent + '\n;(function(){\n', offset = engine.split('\n').length - 1;
+const HOOKS = 'init setup loop onKey onKeyUp onPointerDown onPointerMove onPointerUp onTap onLongPress onSwipe onPinch onWheel'.split(' ');
+let current = '', worker = null, busy = false, stuck = 0, paused = false, fps = 60, next = 0, last = 0, queue = [], playing = '', frames = 0, codeLines = 0;
+
+function stop() { if (worker) worker.terminate(); worker = null; busy = false; sound(0); }
+function start(code, id) {
+  stop(); wake(); playing = id; queue = []; fps = 60; stuck = 0; last = 0; next = 0; curPos = -1; codeLines = code.split('\n').length; current = code; W = 80; H = 24; N = W * H; ratio = 2; scr = empty();
+  stage.style.background = '#000'; $('err').hidden = $('log').hidden = $('logb').hidden = true; $('log').textContent = ''; setPause(false);
+  setFont('menlo'); layout(); all();
+  const url = URL.createObjectURL(new Blob([engine, code, '\n;__start({', HOOKS.map(h => `${h}:typeof ${h}==='function'?${h}:null`).join(','), '});})();'], { type: 'text/javascript' }));
+  const w = worker = new Worker(url); busy = true;
+  w.onmessage = e => {
+    if (w !== worker) return; const m = e.data; stuck = 0;
+    if (m.t === 'ready') { URL.revokeObjectURL(url); w.postMessage({ t: 'init', store: ls.get('data.' + playing, {}) }); }
+    else if (m.t === 'frame') { busy = false; frames++; apply(m); }
+    else if (m.t === 'err') { let l = 0; for (const x of m.stack.matchAll(/:(\d+):\d+/g)) { const v = x[1] - offset; if (v > 0 && v <= codeLines) { l = v; break; } } crash(m.msg, l); }
+  };
+  w.onerror = e => { e.preventDefault(); if (w === worker) crash(e.message || 'Erreur de syntaxe', Math.min(codeLines, Math.max(0, (e.lineno || 0) - offset))); };
+}
+function crash(msg, l) {
+  stop(); const e = $('err'), b = document.createElement('b'); b.textContent = (l ? 'Erreur ligne ' + l + ' : ' : 'Erreur : ') + msg;
+  e.replaceChildren(b, l ? '\n' + l + ' | ' + current.split('\n')[l - 1].trim() : '', '\nCorrige le fichier, puis recharge-le.'); e.hidden = false;
+}
+function setPause(v) { paused = v; $('pause').textContent = v ? 'Reprendre' : 'Pause'; last = 0; if (v) sound(0); }
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (!worker || busy || paused || t < next - 1.5) return;
+  const step = 1000 / fps; next = t - next > step ? t + step : next + step;
+  const dt = last ? Math.min(100, t - last) : step; last = t; busy = true;
+  worker.postMessage({ t: 'tick', dt, ev: queue }); queue = [];
+}
+requestAnimationFrame(frame);
+setInterval(() => { if (worker && busy && !document.hidden) { if (++stuck > 6) crash('Le jeu ne répond plus : une boucle ne se termine jamais ?', 0); } else stuck = 0; }, 500);
+setInterval(() => { $('fps').textContent = worker && !paused ? frames + ' i/s' : ''; frames = 0; }, 1000);
+function log(s) { const l = $('log'); l.textContent = (l.textContent + s + '\n').slice(-8000); l.scrollTop = l.scrollHeight; $('logb').hidden = false; }
+
+/* ---------- Entrées : clavier, souris, trackpad, doigts, stylet ---------- */
+const send = e => { if (worker && !paused && queue.length < 500) queue.push(e); };
+const mods = e => ({ shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey });
+const act = new Map(); let lastPen = -1e9, lastType = 'mouse', lastRight = -1e9, pinch0 = 0, holdT = 0, rect = null;
+function info(e) {
+  rect = cv.getBoundingClientRect();
+  const x = (e.clientX - rect.left) / rect.width * W, y = (e.clientY - rect.top) / rect.height * H, k = (v, m) => Math.max(0, Math.min(m - 1, Math.floor(v)));
+  return { id: e.pointerId || 0, x: k(x, W), y: k(y, H), fx: x, fy: y, inside: x >= 0 && y >= 0 && x < W && y < H, type: e.pointerType || lastType, button: e.button > 0 ? e.button : 0, buttons: e.buttons || 0, pressure: e.pressure || 0, tiltX: Math.round(e.tiltX || 0), tiltY: Math.round(e.tiltY || 0), twist: e.twist || 0, ...mods(e) };
+}
+const gap = () => { const [a, b] = [...act.values()].filter(v => v.type === 'touch'); return b ? Math.hypot(a.cx - b.cx, a.cy - b.cy) : 0; };
+const palm = e => e.pointerType === 'touch' && performance.now() - lastPen < 800; // paume posée pendant l'écriture
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); wake(); cv.focus({ preventScroll: true });
+  if (e.pointerType === 'pen') lastPen = performance.now();
+  if (palm(e)) return;
+  lastType = e.pointerType; try { cv.setPointerCapture(e.pointerId); } catch {}
+  const p = info(e); if (e.ctrlKey && p.button === 0) p.button = 2;
+  if (p.button === 2) lastRight = performance.now();
+  const a = { type: e.pointerType, button: p.button, x0: e.clientX, y0: e.clientY, cx: e.clientX, cy: e.clientY, t: performance.now(), tap: true, p };
+  act.set(e.pointerId, a); send({ k: 'pd', p }); clearTimeout(holdT);
+  if (act.size > 1) { act.forEach(v => { v.tap = false; v.multi = true; }); pinch0 = gap(); }
+  else if (e.pointerType !== 'mouse') holdT = setTimeout(() => { if (a.tap) { a.tap = false; a.long = true; send({ k: 'long', p: { ...a.p } }); } }, 450);
+});
+cv.addEventListener('pointermove', e => {
+  if (e.pointerType === 'pen') lastPen = performance.now();
+  const a = act.get(e.pointerId); if (!a && (e.pointerType === 'touch' || palm(e))) return;
+  if (!a) lastType = e.pointerType;
+  if (a) { a.cx = e.clientX; a.cy = e.clientY; if (Math.hypot(a.cx - a.x0, a.cy - a.y0) > 12) a.tap = false; }
+  const co = a && e.getCoalescedEvents ? e.getCoalescedEvents() : [], list = co.length ? co : [e];
+  for (const c of list) {
+    const p = info(c); if (a) { p.button = a.button; a.p = p; }
+    const q = queue[queue.length - 1];
+    if (q && q.k === 'pm' && q.p.id === p.id && ((!a) || (q.p.x === p.x && q.p.y === p.y))) q.p = p; else send({ k: 'pm', p });
+  }
+  if (a && a.type === 'touch' && pinch0) { const g = gap(); if (g) send({ k: 'pinch', scale: g / pinch0, p: { ...a.p } }); }
+});
+function up(e) {
+  const a = act.get(e.pointerId); if (!a) return; act.delete(e.pointerId); clearTimeout(holdT); pinch0 = 0;
+  const p = e.type === 'pointercancel' ? a.p : info(e); p.button = a.button; p.pressure = 0;
+  if (a.type === 'touch') p.inside = false;
+  send({ k: 'pu', p }); if (e.type === 'pointercancel') return;
+  const dx = e.clientX - a.x0, dy = e.clientY - a.y0;
+  if (a.tap) send({ k: 'tap', p });
+  else if (a.type !== 'mouse' && !a.multi && !a.long && performance.now() - a.t < 400 && Math.hypot(dx, dy) > 50) send({ k: 'swipe', p, dir: Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up') });
+}
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+cv.addEventListener('pointerleave', e => { if (!act.has(e.pointerId)) send({ k: 'out' }); });
+for (const t of ['touchstart', 'touchmove', 'touchend']) cv.addEventListener(t, e => e.preventDefault(), { passive: false });
+cv.addEventListener('contextmenu', e => { // clic droit du trackpad si Safari n'a pas envoyé le bouton 2
+  e.preventDefault(); if (lastType !== 'mouse' || performance.now() - lastRight < 800) return;
+  const p = info(e); p.type = 'mouse'; p.button = 2; act.forEach(a => { a.tap = false; }); send({ k: 'tap', p });
+});
+let zoom = 1, zoomT = 0;
+cv.addEventListener('wheel', e => {
+  e.preventDefault(); const p = info(e); p.type = 'mouse'; delete p.button; delete p.buttons;
+  if (e.ctrlKey) { zoom *= Math.exp(-e.deltaY / 100); clearTimeout(zoomT); zoomT = setTimeout(() => { zoom = 1; }, 300); return send({ k: 'pinch', scale: zoom, p }); }
+  const u = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; send({ k: 'wheel', dx: e.deltaX * u, dy: e.deltaY * u, p });
+}, { passive: false });
+for (const t of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(t, e => { // pincement au trackpad (Safari)
+  e.preventDefault(); if (t === 'gesturechange' && e.target === cv && !act.size) { const p = info(e); p.type = 'mouse'; send({ k: 'pinch', scale: e.scale, p }); }
+}, { passive: false });
+document.addEventListener('dblclick', e => { if (e.target === cv) e.preventDefault(); });
+cv.addEventListener('keydown', e => {
+  wake(); if ((e.metaKey && e.key !== 'Meta') || (e.ctrlKey && /^[cr]$/i.test(e.key))) return;
+  if (e.key === 'Tab' && e.shiftKey) return; // Maj+Tab rend la main à la page
+  e.preventDefault(); send({ k: 'kd', key: e.key, code: e.code, repeat: e.repeat, ...mods(e) });
+});
+cv.addEventListener('keyup', e => { if (e.key === 'Meta') return send({ k: 'clear' }); send({ k: 'ku', key: e.key, code: e.code, ...mods(e) }); });
+const release = () => { act.clear(); clearTimeout(holdT); last = 0; send({ k: 'clear' }); };
+cv.addEventListener('blur', release); document.addEventListener('visibilitychange', release);
+
+/* ---------- Bibliothèque : gardée dans le navigateur, synchronisée si la page est hébergée ---------- */
+const BUILT = [{ id: 'mines', name: 'Démineur', file: 'jeux/demineur.js', code: text('g-mines') }, { id: 'dino', name: 'Dinosaure', file: 'jeux/dinosaure.js', code: text('g-dino') }, { id: 'atelier', name: 'Atelier de dessin', file: 'jeux/atelier.js', code: text('g-atelier') }].map(g => ({ ...g, kind: 'exemple' }));
+let games = ls.get('games', []), local = [], cur = null, col = null;
+const live = () => games.filter(g => !g.deleted).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+const entries = () => [...BUILT.filter(b => !local.some(l => l.path === b.file)), ...local, ...live()];
+let msgT = 0; function say(s) { $('say').textContent = s; clearTimeout(msgT); msgT = setTimeout(() => { $('say').textContent = ''; }, 8000); }
+function el(tag, txt, on) { const e = document.createElement(tag); e.textContent = txt; if (on) e.onclick = on; return e; }
+function menu() {
+  $('list').replaceChildren(...entries().map((g, i) => {
+    const r = el('div', ''), b = el('button', (i + 1) + '  ' + g.name, () => launch(g)); r.className = 'row'; b.append(el('small', g.kind || 'chargé')); r.append(b);
+    if (!g.kind) {
+      let t = 0; const d = el('button', 'Supprimer', () => {
+        if (!t) { d.textContent = 'Confirmer ?'; t = setTimeout(() => { t = 0; d.textContent = 'Supprimer'; }, 3000); return; }
+        clearTimeout(t); store({ id: g.id, name: g.name, code: '', deleted: true, updated: Date.now() }); menu(); say(g.name + ' est supprimé.');
+      }); r.append(d);
+    }
+    return r;
+  }));
+}
+const push = g => { if (col) col.doc(g.id).set({ ...g }).catch(() => say('Enregistré ici, mais pas synchronisé.')); };
+function store(g) { games = games.filter(x => x.id !== g.id).concat(g); const ok = ls.set('games', games); push(g); return ok; }
+const grab = p => fetch(p, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('absent'); return r.text(); });
+const base = f => f.replace(/^.*\//, '').replace(/\.(m?js|txt)$/i, '');
+
+async function launch(g) {
+  wake(); cur = g; $('name').textContent = '[' + g.name + ']'; $('shell').hidden = true; $('term').hidden = false;
+  let code = g.code;
+  if (g.path) try { code = await grab(g.path); } catch { quit(); return say(g.path + ' est introuvable : ouvre la page par un serveur local.'); }
+  if (cur !== g) return;
+  start(code.replace(/\r\n?/g, '\n'), g.id); cv.focus({ preventScroll: true });
+}
+function quit() { stop(); cur = null; $('term').hidden = true; $('shell').hidden = false; menu(); first(); }
+const first = () => { const b = $('list').querySelector('button'); if (b) b.focus({ preventScroll: true }); };
+
+async function load(files) {
+  let last = null, n = 0;
+  for (const f of files) {
+    try {
+      const code = await f.text(), name = base(f.name), old = live().find(g => g.name === name); // même nom : mise à jour
+      last = { id: old ? old.id : 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, code, updated: Date.now() };
+      if (!store(last) && !col) say('Ce navigateur refuse l’enregistrement : le jeu disparaîtra à la fermeture.'); n++;
+    } catch { say(f.name + ' n’a pas pu être lu.'); }
+  }
+  menu(); if (n === 1) launch(last); else if (n) say(n + ' jeux chargés.');
+}
+$('imp').onchange = e => { const f = [...e.target.files]; load(f); e.target.value = ''; };
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) load([...e.dataTransfer.files]); });
+
+/* ---------- Commandes ---------- */
+$('quit').onclick = quit; $('run').onclick = () => cur && launch(cur);
+$('pause').onclick = () => { release(); setPause(!paused); if (!paused) cv.focus({ preventScroll: true }); };
+$('logb').onclick = () => { $('log').hidden = !$('log').hidden; };
+$('full').onclick = async () => {
+  const d = document, r = d.documentElement;
+  try { if (d.fullscreenElement || d.webkitFullscreenElement) await (d.exitFullscreen || d.webkitExitFullscreen).call(d); else await (r.requestFullscreen || r.webkitRequestFullscreen).call(r); } catch {}
+  cv.focus({ preventScroll: true });
+};
+const man = v => { $('man').hidden = !v; $('menu').hidden = v; $('shell').scrollTop = 0; v ? $('back').focus() : first(); };
+$('help').onclick = () => man(true); $('back').onclick = () => man(false);
+$('tplcopy').onclick = async () => { try { await navigator.clipboard.writeText(text('tpl')); say('Modèle copié : colle-le dans un nouveau fichier .js.'); } catch { say('Copie refusée par le navigateur.'); } };
+let dl = null;
+$('tplsave').onclick = async () => {
+  const filename = 'mon-jeu.js', data = new Blob([text('tpl')], { type: 'text/javascript' });
+  try {
+    if (dl) await dl.save({ filename, data });
+    else if (window.claude) return say('Téléchargement indisponible ici : utilise « Copier le modèle ».');
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(data); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+    say(filename + ' est prêt : modifie-le, puis charge-le ici.');
+  } catch { say('Téléchargement annulé.'); }
+};
+document.addEventListener('keydown', e => {
+  if (!$('term').hidden) {
+    if (e.ctrlKey && !e.metaKey && /^[cr]$/i.test(e.key)) { e.preventDefault(); e.key.toLowerCase() === 'c' ? quit() : launch(cur); }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!$('man').hidden) { if (e.key === 'Escape') man(false); return; }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault(); const a = [...$('menu').querySelectorAll('.row>:first-child')].map(x => x.querySelector('input') || x), i = a.indexOf(document.activeElement);
+    a[(i + (e.key === 'ArrowDown' ? 1 : i < 0 ? 0 : -1) + a.length) % a.length].focus();
+  } else if (/^[1-9]$/.test(e.key)) { const g = entries()[e.key - 1]; if (g) launch(g); }
+});
+
+/* ---------- Aide ---------- */
+const DOC = [
+  ['Structure', [['function init()', 'Appelée une fois au lancement (setup() marche aussi).'], ['function loop()', 'Appelée à chaque image, 60 fois par seconde au plus.'], ['frameRate(30)', 'Ralentit la cadence, de 1 à 60.'], ['deltaTime, frameCount, millis()', 'Secondes depuis l’image précédente, numéro d’image, millisecondes depuis le lancement.'], ['every(500)', 'Vrai une fois toutes les 500 ms. every(500, "ennemis") pour un chronomètre à part.'], ['await delay(500)', 'Pause façon Arduino, dans une fonction async : async function loop() { … }']]],
+  ['Écran', [['setScreen(80, 24)', 'Taille du terminal en colonnes et lignes, libre, à choisir dans init(). Sans cet appel : 80 × 24. setScreen(40, 40, 1) donne des cases carrées, où les emojis sont plus grands.'], ['WIDTH, HEIGHT', 'Taille actuelle. Les colonnes vont de 0 à WIDTH - 1, les lignes de 0 à HEIGHT - 1.'], ['setBackground(BLUE)', 'Couleur de fond de l’écran, puis efface tout.'], ['setColor(texte, fond)', 'Couleurs des prochains affichages.'], ['setFont("vt323")', 'menlo, courier, plex, vt323, pixel, ou une police installée.'], ['setStyle({bold, underline, inverse, blink})', 'Style du texte. setStyle() le retire, resetStyle() remet aussi les couleurs.'], ['cls()', 'Efface l’écran.'], ['setCursor(x, y), showCursor(true)', 'Place le curseur, le rend visible.'], ['print(…), println(…)', 'Écrit au curseur. Comprend les séquences ANSI : "\\x1b[31mrouge\\x1b[0m".'], ['printAt(x, y, texte, couleur, fond)', 'Écrit à un endroit précis, sans bouger le curseur.'], ['center(y, texte, couleur, fond)', 'Écrit au centre d’une ligne.'], ['put(x, y, "🚀"), get(x, y)', 'Pose ou lit un caractère. Lettre, symbole ou emoji : toujours une seule case, centré dedans.'], ['fill(x, y, l, h, car, couleur, fond)', 'Remplit un rectangle.'], ['box(x, y, l, h, style, couleur, fond)', 'Cadre single, double, round, heavy ou ascii.'], ['line(x0, y0, x1, y1, car), scroll(n)', 'Trace une ligne, fait défiler l’écran.']]],
+  ['Couleurs', [['BLACK RED GREEN BROWN BLUE MAGENTA CYAN LIGHTGRAY GRAY LIGHTRED LIGHTGREEN YELLOW LIGHTBLUE PINK LIGHTCYAN WHITE', 'Les 16 couleurs ANSI, soit 0 à 15. Les nombres 16 à 255 donnent la palette étendue.'], ['"#ff8800", rgb(255, 136, 0)', 'Couleur libre.'], ['KEEP', 'Comme couleur de fond : garde celle déjà à l’écran.']]],
+  ['Clavier', [['keyDown("ArrowLeft")', 'La touche est maintenue. Lettre ("z"), nom ("Space", "Enter", "Shift") ou position ("KeyW").'], ['keyPressed("Space")', 'Vrai seulement à l’image où la touche est enfoncée. keyRepeat() suit aussi la répétition.'], ['function onKey(touche, e)', 'À chaque frappe ; e.shift, e.ctrl, e.alt, e.repeat. Et onKeyUp(touche).']]],
+  ['Souris, trackpad, doigts, stylet', [['pointer.x, pointer.y', 'Case visée. pointer.fx et fy donnent la position fine.'], ['pointer.down / pressed / released / inside', 'Appuyé ; vient d’être appuyé ou relâché ; survole l’écran.'], ['pointer.type, pointer.button', '"mouse", "touch" ou "pen" ; bouton 0, ou 2 pour le clic droit.'], ['pointer.pressure, tiltX, tiltY', 'Pression de 0 à 1 et inclinaison du stylet en degrés.'], ['touches', 'Liste des doigts posés, chacun avec id, x, y.'], ['onPointerDown(p), onPointerMove(p), onPointerUp(p)', 'Événements bruts, pour tous les appareils.'], ['onTap(p), onLongPress(p)', 'Toucher bref ou clic ; appui de 0,45 s.'], ['onSwipe(dir)', '"left", "right", "up" ou "down".'], ['onPinch(echelle, p), onWheel(dx, dy, p)', 'Pincement à deux doigts ; molette ou défilement du trackpad.']]],
+  ['Son, sauvegarde, outils', [['tone(440, 200, {type, volume, delay})', 'Joue une note : fréquence, durée en ms. type : square, sine, sawtooth, triangle. noTone() coupe tout.'], ['save("record", 42), load("record", 0)', 'Garde une valeur pour ce jeu, sur cet appareil.'], ['random(10), random(1, 7)', 'Entier au hasard ; la borne haute est exclue.'], ['constrain(v, min, max), map(v, a, b, c, d)', 'Comme sur Arduino.'], ['log(valeur)', 'Écrit dans le journal, ouvert depuis la barre du bas.']]],
+  ['Raccourcis pendant le jeu', [['Ctrl + C', 'Revenir au menu.'], ['Ctrl + R', 'Relancer le jeu.']]],
+  ['Développer dans un éditeur externe', [['index.html?jeu=jeux/mon-jeu.js', 'Avec un serveur local, lance directement ce fichier ; recharger la page reprend sa dernière version.'], ['jeux/', 'Si le serveur liste ses dossiers, les fichiers .js de ce dossier apparaissent dans le menu.']]]
+];
+const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+$('docb').innerHTML = '<pre>' + esc('function init() {\n  setScreen(80, 24);\n  setBackground(BLACK);\n}\n\nfunction loop() {\n  cls();\n  put(pointer.x, pointer.y, "🚀");\n}') + '</pre>' + DOC.map(([t, r]) => '<h3>' + esc(t) + '</h3><dl>' + r.map(([a, b]) => '<dt>' + esc(a) + '</dt><dd>' + esc(b) + '</dd>').join('') + '</dl>').join('');
+
+/* ---------- Démarrage ---------- */
+new ResizeObserver(layout).observe(stage);
+metrics(); menu(); first();
+const ok = f => /^[\w\-./ ]+\.m?js$/.test(f) && !f.includes('//'), want = new URLSearchParams(location.search).get('jeu');
+if (want && ok(want)) launch({ id: 'f:' + want, name: base(want), path: want, kind: 'dossier' });
+if (!window.claude && location.protocol !== 'file:') grab('jeux/').then(h => { // serveur local qui liste ses dossiers
+  const files = [...new DOMParser().parseFromString(h, 'text/html').querySelectorAll('a[href]')].map(a => decodeURIComponent(a.getAttribute('href')).replace(/^.*\//, '')).filter(ok);
+  local = [...new Set(files)].map(f => ({ id: 'f:jeux/' + f, name: base(f), path: 'jeux/' + f, kind: 'jeux/' + f }));
+  if (!cur) { menu(); first(); }
+}).catch(() => {});
+
+if (window.claude?.use) (async () => {
+  claude.use('downloads').then(d => { dl = d; }, () => {});
+  const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]); if (!db || !user) return;
+  const uid = await user.id(); if (!uid) return;
+  const c = db.collection('data/users/' + uid);
+  c.onSnapshot(snap => {
+    if (snap.metadata?.fromCache) return;
+    const far = new Map(snap.docs.map(d => { const g = d.data(); return [g.id, g]; })); let changed = false;
+    col = c;
+    for (const r of far.values()) {
+      const l = games.find(g => g.id === r.id);
+      if (typeof r.code !== 'string' || (l && l.updated >= r.updated)) continue;
+      games = games.filter(g => g.id !== r.id).concat({ ...r }); changed = true;
+    }
+    for (const g of games) { const r = far.get(g.id); if (!r || r.updated < g.updated) push(g); }
+    if (changed) { ls.set('games', games); if (!cur) menu(); }
+  }, () => { col = null; });
+})().catch(() => {});
+}
+</script>
+</body>
+</html>
